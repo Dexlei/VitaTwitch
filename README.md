@@ -6,23 +6,28 @@ en la consola y navegar por tus canales seguidos, los más vistos y la búsqueda
 
 ## Descargar e instalar
 
-1. Descarga `VitaTwitch.vpk` de la última versión en
+1. Descarga el archivo `.vpk` de la última versión en
    [Releases](https://github.com/Dexlei/VitaTwitch/releases/latest).
 2. Cópialo a la Vita (VitaShell: USB o FTP) e instálalo pulsando X sobre el archivo.
    La consola necesita HENkaku/Ensō.
 3. Abre VitaTwitch con la Vita conectada a una red Wi-Fi.
 
 Funciones: directos con decodificación por hardware y salto de anuncios, inicio de sesión con
-código (sin escribir la contraseña), pestañas Siguiendo / Explorar / Buscar con miniaturas, y
+código (sin escribir la contraseña), Explorar / Siguiendo / Categorías / Buscar con filtro de
+idioma, manejo táctil o con botones, y
 chat en directo con emotes de Twitch y 7TV e insignias (moderador, VIP, suscriptor...).
 
 ## Pantallas
 
-| Pestaña | Qué muestra |
+| Sección | Qué muestra |
 |---|---|
-| **Siguiendo** | Tus canales seguidos que están en directo (requiere sesión). |
-| **Explorar** | Los 30 directos con más espectadores. |
-| **Buscar** | Búsqueda de canales (en directo y desconectados). □ abre el nombre exacto. |
+| **Explorar** | Directos por espectadores, filtrados por idioma (Español por defecto) y por categoría. |
+| **Siguiendo** | Tus canales seguidos que están en directo (requiere sesión), con filtro de idioma. |
+| **Categorías** | Juegos y temas con más público; dentro de cada uno, sus directos en tu idioma. |
+| **Buscar** | Canales por nombre: idioma, «Solo en directo», abrir el nombre exacto y búsquedas recientes. |
+
+Al bajar se cargan más canales (hasta 240) y más categorías. El idioma de cada sección se recuerda.
+En Explorar y Categorías filtra Twitch; en Siguiendo y Buscar filtra la app sobre lo recibido.
 
 Cada directo aparece como tarjeta con miniatura, espectadores, avatar, título y juego.
 Al elegir uno se abre el selector de calidad (480p / 720p / 720p60); la última elegida
@@ -30,10 +35,14 @@ se recuerda.
 
 ## Controles
 
+**Táctil:** toca cualquier cosa para abrirla, arrastra para desplazarte y tira hacia abajo desde el
+principio para actualizar. En el vídeo, un toque muestra u oculta los controles (volver y chat).
+
 | Botón | Acción |
 |---|---|
-| L / R | Cambiar de pestaña |
-| Cruceta o stick | Moverse por las tarjetas |
+| L / R | Cambiar de sección |
+| Cruceta o stick | Moverse por las tarjetas y los filtros (arriba del todo) |
+| Cuadrado | Elegir idioma |
 | X / O (según región) | Ver directo / aceptar |
 | Triángulo | Actualizar la lista |
 | SELECT | Cuenta: iniciar o cerrar sesión |
@@ -94,13 +103,14 @@ TLS) llamando directamente a los decodificadores.
 | Archivo | Función |
 |---|---|
 | `main.c` | Interfaz: pestañas, tarjetas, modales, teclado, cuenta |
-| `ui.c` | Dibujo (texto recortado, limpieza de emojis, spinner, hints), entrada con autorepetición |
+| `ui.c` | Texto (Nunito), formas suaves, iconos, entrada con botones y pantalla táctil |
 | `images.c` | Caché de miniaturas/avatares: descarga en un hilo, texturas en el hilo principal |
 | `task.c` | Peticiones de red en segundo plano (la interfaz no se congela y se pueden cancelar) |
-| `twitch.c` | GQL: token de reproducción, Siguiendo, Explorar, Búsqueda; usher |
+| `twitch.c` | GQL: token de reproducción, Siguiendo, directos por idioma y categoría, Búsqueda; usher |
 | `auth.c` | Login por código de dispositivo, validación y refresco del token |
 | `json.c` | Parser JSON pequeño |
 | `log.c` | Registro de diagnóstico en `log.txt` |
+| `setjmp_fix.c`, `newlib_fix.c` | Arreglos para las bibliotecas precompiladas de VitaSDK |
 | `chat.c` | Chat IRC (hilo), parser, emotes de Twitch y 7TV |
 | `chat_view.c` | Dibujo del panel de chat |
 | `text.c` | Limpieza de texto (emojis que la fuente no dibuja) |
@@ -115,7 +125,21 @@ Requisitos (ya instalados en este PC): VitaSDK en `C:\vitasdk` con `curl`, `open
 .\build.ps1
 ```
 
-Genera `VitaTwitch.vpk`. Instálalo con VitaShell (la consola necesita HENkaku/Ensō).
+Genera `Vita Twitch <versión>.vpk`; la versión se cambia solo en `CMakeLists.txt`. Los iconos y el
+logotipo salen de `python tools/make_assets.py`. Instálalo con VitaShell (la consola necesita HENkaku/Ensō).
+
+## Ver la interfaz en el PC
+
+`host/` ejecuta el código real de la interfaz con datos en vivo de Twitch y guarda pantallazos (el vídeo
+es una imagen fija). Necesita MinGW y Python con Pillow; desde Git Bash:
+
+```sh
+sh host/build.sh src host/script_new.c build-host/new.exe
+mkdir -p shots/despues && SHOTS=shots/despues ./build-host/new.exe
+PYTHONUTF8=1 python host/render.py shots/despues
+```
+
+`host/script_random.c` hace toques y botones al azar para buscar cierres.
 
 ## Pruebas en PC
 
@@ -124,6 +148,7 @@ gcc -DVT_NO_NET -Isrc tests/host_test.c src/ts_demux.c src/m3u8.c src/twitch.c s
 gcc -DVT_NO_NET -Isrc tests/api_test.c src/json.c src/twitch.c src/auth.c src/m3u8.c src/log.c -o api_test.exe
 gcc -DVT_NO_NET -Isrc tests/chat_test.c src/chat.c src/json.c src/text.c src/log.c -o chat_test.exe
 gcc -DVT_NO_NET -Isrc tests/mp4_test.c src/mp4_demux.c -o mp4_test.exe
+gcc -DVT_NO_NET -Isrc tests/filters_test.c src/json.c src/twitch.c src/m3u8.c src/log.c -o filters_test.exe
 ```
 
 - `mp4_test init.mp4 seg1.mp4 ...`: demuxer fMP4 con la cabecera y segmentos reales de un canal
@@ -159,11 +184,11 @@ reduce a 640 px de ancho). La preferencia se guarda (`chat=1` en `settings.txt`)
 
 ## Limitaciones conocidas
 
-- Nada de esta versión se ha probado aún en una Vita real (solo en PC: red, parsers, demuxer).
+- La interfaz de la 1.41 se ha probado en el simulador de PC, todavía no en una Vita real.
 - TLS sin verificación de certificado (la Vita no tiene CAs actuales; NetStream hace lo mismo).
 - 720p60 depende de que el decodificador aguante 60 fps; si se descartan muchos frames, usa 720p.
 - Chat solo de lectura; sin VODs ni clips todavía.
 
 ## Licencia
 
-MIT. Consulta [LICENSE](LICENSE).
+MIT. Consulta [LICENSE](LICENSE). Fuente Nunito: SIL OFL (`assets/nunito_license.txt`).

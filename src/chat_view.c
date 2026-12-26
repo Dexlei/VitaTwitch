@@ -3,6 +3,7 @@
 #include "chat.h"
 #include "images.h"
 #include "log.h"
+#include "ui.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -13,10 +14,10 @@
 #define EMOTE_H    25
 #define BADGE_H    20  /* Twitch badges are 18x18 at 1x */
 #define PAD        10
-#define HEADER     34
+#define HEADER     52
 
-#define COL_BG      0xFF141014u
-#define COL_HEADER  0xFF1F1A1Fu
+#define COL_BG      C_SURFACE
+#define COL_HEADER  RGBA8(32, 32, 37, 255)
 #define COL_TEXT    0xFFEFEFEFu
 #define COL_GREY    0xFFA0A0A0u
 #define COL_SYSTEM  0xFFFF8CBFu /* light purple */
@@ -108,7 +109,7 @@ static void draw_msg(chat_msg_t *m, int x0, int y0, int w, vita2d_pgf *f)
                 float s = (float)BADGE_H / vita2d_texture_get_height(tex);
                 vita2d_draw_texture_scale(tex, px, by, s, s);
             } else {
-                vita2d_draw_rectangle(px, by, BADGE_H, BADGE_H, 0xFF2E2A2Eu);
+                vita2d_draw_rectangle(px, by, BADGE_H, BADGE_H, C_PANEL);
             }
         } else {
             const chat_emote_t *e = chat_emote(p->off);
@@ -120,7 +121,7 @@ static void draw_msg(chat_msg_t *m, int x0, int y0, int w, vita2d_pgf *f)
                 float sy = (float)EMOTE_H / vita2d_texture_get_height(tex);
                 vita2d_draw_texture_scale(tex, px, ey, sx, sy);
             } else {
-                vita2d_draw_rectangle(px, ey, ew, EMOTE_H, 0xFF2E2A2Eu);
+                vita2d_draw_rectangle(px, ey, ew, EMOTE_H, C_PANEL);
             }
         }
     }
@@ -132,13 +133,10 @@ static void render_panel(int x, int y, int w, int h, vita2d_pgf *f, const char *
     int inner = w - 2 * PAD;
 
     vita2d_draw_rectangle(x, y, w, h, COL_BG);
-    vita2d_draw_rectangle(x, y, w, HEADER, COL_HEADER);
-    snprintf(title, sizeof(title), "Chat de %s", channel ? channel : "");
-    vita2d_pgf_draw_text(f, x + PAD, y + 22, COL_TEXT, 0.85f, title);
     chat_status(status, sizeof(status));
-    vita2d_pgf_draw_text(f, x + PAD, y + HEADER + 18, COL_GREY, 0.7f, status);
+    snprintf(title, sizeof(title), "Chat de %s", channel ? channel : "");
 
-    int top = y + HEADER + 26;
+    int top = y + HEADER + 4;
     int bottom = y + h - 6;
     chat_lock();
     int n = chat_count();
@@ -153,6 +151,11 @@ static void render_panel(int x, int y, int w, int h, vita2d_pgf *f, const char *
         draw_msg(m, x + PAD, bottom, inner, f);
     }
     chat_unlock();
+
+    vita2d_draw_rectangle(x, y, w, HEADER, COL_HEADER);
+    ui_icon(IC_CHAT, x + 24, y + HEADER / 2, 22, C_LILAC);
+    ui_text_fit(F_BOLD, 16, x + 44, y + 23, w - 54, C_WHITE, title);
+    ui_text_fit(F_REG, 13, x + 44, y + 41, w - 54, COL_GREY, status);
 }
 
 /* ------------------------------------------------- cached panel texture */

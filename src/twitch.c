@@ -64,7 +64,7 @@ int twitch_build_gql_body(const char *login, char *out, size_t cap)
 #define STREAM_FIELDS \
     "title viewersCount previewImageURL(width: 320, height: 180) game { displayName }"
 #define USER_FIELDS \
-    "login displayName profileImageURL(width: 70) stream { " STREAM_FIELDS " }"
+    "login displayName profileImageURL(width: 70) broadcastSettings { language } stream { " STREAM_FIELDS " }"
 
 int twitch_build_list_body(twitch_list_t kind, const char *query, char *out, size_t cap)
 {
@@ -88,6 +88,40 @@ int twitch_build_list_body(twitch_list_t kind, const char *query, char *out, siz
     }
     }
     return -1;
+}
+
+int twitch_build_streams_body(const char *lang, const char *game, const char *after, char *out, size_t cap)
+{
+    char cur[300], g[256], l[8] = "";
+    if (twitch_json_escape(after ? after : "", cur, sizeof(cur)) < 0 ||
+        twitch_json_escape(game ? game : "", g, sizeof(g)) < 0)
+        return -1;
+    for (int i = 0; lang && lang[i] >= 'A' && lang[i] <= 'Z' && i < 3; i++) { /* va suelto en la consulta */
+        l[i] = lang[i];
+        l[i + 1] = 0;
+    }
+    int in_game = g[0] != 0, has_cur = cur[0] != 0;
+    int n = snprintf(out, cap,
+        "{\"query\":\"query S(%s$a: Cursor) { %sstreams(first: 30, after: $a, options: { %s%s%s }) "
+        "{ edges { cursor node { " STREAM_FIELDS " broadcaster { login displayName profileImageURL(width: 70) "
+        "broadcastSettings { language } } } } pageInfo { hasNextPage } }%s }\","
+        "\"variables\":{\"g\":\"%s\",\"a\":%s%s%s}}",
+        in_game ? "$g: String!, " : "", in_game ? "game(name: $g) { " : "",
+        l[0] ? "broadcasterLanguages: [" : "", l, l[0] ? "]" : "sort: VIEWER_COUNT", in_game ? " }" : "",
+        g, has_cur ? "\"" : "", has_cur ? cur : "null", has_cur ? "\"" : "");
+    return n < 0 || (size_t)n >= cap ? -1 : n;
+}
+
+int twitch_build_games_body(const char *after, char *out, size_t cap)
+{
+    char cur[300];
+    if (twitch_json_escape(after ? after : "", cur, sizeof(cur)) < 0)
+        return -1;
+    int n = snprintf(out, cap,
+        "{\"query\":\"query G($a: Cursor) { games(first: 48, after: $a) { edges { cursor node { name displayName "
+        "viewersCount boxArtURL(width: 144, height: 192) } } pageInfo { hasNextPage } } }\","
+        "\"variables\":{\"a\":%s%s%s}}", cur[0] ? "\"" : "", cur[0] ? cur : "null", cur[0] ? "\"" : "");
+    return n < 0 || (size_t)n >= cap ? -1 : n;
 }
 
 int twitch_parse_token(const char *json, char *token, size_t token_cap,
@@ -118,6 +152,7 @@ static void fill_from_user(twitch_stream_t *s, const json_t *user, const json_t 
     copy_str(s->login, sizeof(s->login), json_str(user, "login", ""));
     copy_str(s->display, sizeof(s->display), json_str(user, "displayName", s->login));
     copy_str(s->avatar, sizeof(s->avatar), json_str(user, "profileImageURL", ""));
+    copy_str(s->lang, sizeof(s->lang), json_str(user, "broadcastSettings.language", ""));
     if (stream && stream->type == JSON_OBJECT) {
         s->live = 1;
         s->viewers = (int)json_num(stream, "viewersCount", 0);
@@ -158,7 +193,7 @@ int twitch_parse_list(const char *json, twitch_list_t kind, twitch_stream_t *out
     char gerr[160];
 
     if (!root) {
-        snprintf(err, errlen, "Respuesta de Twitch no valida");
+        snprintf(err, errlen, "Respuesta de Twitch no válida");
         return -1;
     }
     /* GraphQL may return errors next to valid data (e.g. one broken stream in
@@ -171,7 +206,7 @@ int twitch_parse_list(const char *json, twitch_list_t kind, twitch_stream_t *out
     case TW_LIST_FOLLOWED: {
         json_t *cu = json_path(root, "data.currentUser");
         if ((!cu || cu->type != JSON_OBJECT) && !gql_err) {
-            snprintf(err, errlen, "Sesion caducada: vuelve a iniciar sesion");
+            snprintf(err, errlen, "Sesión caducada: vuelve a iniciar sesión");
             json_free(root);
             return -2;
         }
@@ -213,6 +248,82 @@ int twitch_parse_list(const char *json, twitch_list_t kind, twitch_stream_t *out
     return n;
 }
 
+/* Abre la respuesta y deja en *conn la lista paginada. */
+static json_t *open_page(const char *json, int games, json_t **conn, char *err, size_t errlen)
+{
+    char gerr[160];
+    json_t *root = json_parse(json);
+    if (!root) {
+        snprintf(err, errlen, "Respuesta de Twitch no válida");
+        return NULL;
+    }
+    const char *e = gql_error_text(root, gerr, sizeof(gerr));
+    if (e)
+        LOGW("gql: %s", e);
+    *conn = json_path(root, games ? "data.games" : "data.streams");
+    if (!games && !*conn)
+        *conn = json_path(root, "data.game.streams");
+    json_t *edges = json_get(*conn, "edges");
+    if (!edges || edges->type != JSON_ARRAY) {
+        json_t *g = json_path(root, "data.game");
+        snprintf(err, errlen, "%s%s", g && g->type != JSON_OBJECT ? "Esa categoría ya no existe" : "Twitch: ",
+                 g && g->type != JSON_OBJECT ? "" : e ? e : "respuesta sin lista");
+        json_free(root);
+        return NULL;
+    }
+    return root;
+}
+
+int twitch_parse_streams(const char *json, twitch_stream_t *out, int max, char *cursor, size_t cursor_cap,
+                         char *err, size_t errlen)
+{
+    json_t *conn = NULL, *root = open_page(json, 0, &conn, err, errlen);
+    int n = 0;
+    cursor[0] = 0;
+    if (!root)
+        return -1;
+    for (json_t *e = json_get(conn, "edges")->child; e; e = e->next) {
+        json_t *node = json_get(e, "node"), *b = json_get(node, "broadcaster");
+        copy_str(cursor, cursor_cap, json_str(e, "cursor", ""));
+        if (!b || b->type != JSON_OBJECT || n >= max)
+            continue;
+        memset(&out[n], 0, sizeof(out[n]));
+        fill_from_user(&out[n], b, node);
+        if (out[n].login[0])
+            n++;
+    }
+    if (!json_num(conn, "pageInfo.hasNextPage", 0))
+        cursor[0] = 0;
+    json_free(root);
+    return n;
+}
+
+int twitch_parse_games(const char *json, twitch_game_t *out, int max, char *cursor, size_t cursor_cap,
+                       char *err, size_t errlen)
+{
+    json_t *conn = NULL, *root = open_page(json, 1, &conn, err, errlen);
+    int n = 0;
+    cursor[0] = 0;
+    if (!root)
+        return -1;
+    for (json_t *e = json_get(conn, "edges")->child; e; e = e->next) {
+        json_t *g = json_get(e, "node");
+        copy_str(cursor, cursor_cap, json_str(e, "cursor", ""));
+        if (!g || g->type != JSON_OBJECT || n >= max)
+            continue;
+        copy_str(out[n].name, sizeof(out[n].name), json_str(g, "name", ""));
+        copy_str(out[n].display, sizeof(out[n].display), json_str(g, "displayName", out[n].name));
+        copy_str(out[n].box, sizeof(out[n].box), json_str(g, "boxArtURL", ""));
+        out[n].viewers = (int)json_num(g, "viewersCount", 0);
+        if (out[n].name[0])
+            n++;
+    }
+    if (!json_num(conn, "pageInfo.hasNextPage", 0))
+        cursor[0] = 0;
+    json_free(root);
+    return n;
+}
+
 int twitch_build_follows_body(const char *after, char *out, size_t cap)
 {
     char cur[256];
@@ -232,7 +343,7 @@ int twitch_parse_follows(const char *json, twitch_stream_t *out, int max, int *n
     json_t *root = json_parse(json);
     *has_next = 0;
     if (!root) {
-        snprintf(err, errlen, "Respuesta de Twitch no valida");
+        snprintf(err, errlen, "Respuesta de Twitch no válida");
         return -1;
     }
     const char *gql_err = gql_error_text(root, gerr, sizeof(gerr));
@@ -240,7 +351,7 @@ int twitch_parse_follows(const char *json, twitch_stream_t *out, int max, int *n
         LOGW("gql follows: %s", gql_err);
     json_t *cu = json_path(root, "data.currentUser");
     if ((!cu || cu->type != JSON_OBJECT) && !gql_err) {
-        snprintf(err, errlen, "Sesion caducada: vuelve a iniciar sesion");
+        snprintf(err, errlen, "Sesión caducada: vuelve a iniciar sesión");
         json_free(root);
         return -2;
     }
@@ -301,14 +412,42 @@ int twitch_gql(const char *body, const char *oauth, buf_t *resp,
     if (http_request(c, "https://gql.twitch.tv/gql", body, hdr, resp, &status, abort_flag) < 0)
         snprintf(err, errlen, "Error de red al contactar con Twitch");
     else if (status == 401)
-        snprintf(err, errlen, "Sesion caducada: vuelve a iniciar sesion");
+        snprintf(err, errlen, "Sesión caducada: vuelve a iniciar sesión");
     else if (status != 200)
-        snprintf(err, errlen, "gql.twitch.tv respondio HTTP %ld", status);
+        snprintf(err, errlen, "gql.twitch.tv respondió HTTP %ld", status);
     else
         ret = 0;
     curl_slist_free_all(hdr);
     http_free(c);
     return ret;
+}
+
+int twitch_fetch_streams(const char *lang, const char *game, char *cursor, size_t cursor_cap, const char *oauth,
+                         twitch_stream_t *out, int max, char *err, size_t errlen, volatile int *abort_flag)
+{
+    char body[2048];
+    buf_t resp = {0};
+    int n = -1;
+    if (twitch_build_streams_body(lang, game, cursor, body, sizeof(body)) < 0)
+        snprintf(err, errlen, "Filtro demasiado largo");
+    else if (twitch_gql(body, oauth, &resp, err, errlen, abort_flag) == 0)
+        n = twitch_parse_streams((const char *)resp.data, out, max, cursor, cursor_cap, err, errlen);
+    buf_free(&resp);
+    return n;
+}
+
+int twitch_fetch_games(char *cursor, size_t cursor_cap, twitch_game_t *out, int max,
+                       char *err, size_t errlen, volatile int *abort_flag)
+{
+    char body[1024];
+    buf_t resp = {0};
+    int n = -1;
+    if (twitch_build_games_body(cursor, body, sizeof(body)) < 0)
+        snprintf(err, errlen, "Página no válida");
+    else if (twitch_gql(body, NULL, &resp, err, errlen, abort_flag) == 0)
+        n = twitch_parse_games((const char *)resp.data, out, max, cursor, cursor_cap, err, errlen);
+    buf_free(&resp);
+    return n;
 }
 
 int twitch_fetch_list(twitch_list_t kind, const char *query, const char *oauth,
@@ -323,7 +462,7 @@ int twitch_fetch_list(twitch_list_t kind, const char *query, const char *oauth,
     static int followed_broken;
 
     if (kind == TW_LIST_FOLLOWED && (!oauth || !oauth[0])) {
-        snprintf(err, errlen, "Inicia sesion para ver tus canales seguidos");
+        snprintf(err, errlen, "Inicia sesión para ver tus canales seguidos");
         return -2;
     }
     if (kind == TW_LIST_FOLLOWED && followed_broken) {
@@ -331,7 +470,7 @@ int twitch_fetch_list(twitch_list_t kind, const char *query, const char *oauth,
         snprintf(err, errlen, "fallo antes en esta sesion");
     } else {
         if (twitch_build_list_body(kind, query, body, sizeof(body)) < 0) {
-            snprintf(err, errlen, "Busqueda demasiado larga");
+            snprintf(err, errlen, "Búsqueda demasiado larga");
             return -1;
         }
         if (twitch_gql(body, oauth, &resp, err, errlen, abort_flag) < 0) {
@@ -383,7 +522,7 @@ int twitch_get_variants(const char *channel, const char *oauth, m3u8_variant_t *
     CURL *c = NULL;
 
     if (twitch_sanitize_login(channel, login, sizeof(login)) == 0) {
-        snprintf(err, errlen, "Nombre de canal no valido");
+        snprintf(err, errlen, "Nombre de canal no válido");
         return -1;
     }
 
@@ -422,7 +561,7 @@ int twitch_get_variants(const char *channel, const char *oauth, m3u8_variant_t *
         goto out;
     }
     if (status == 404) {
-        snprintf(err, errlen, "'%s' no esta en directo", login);
+        snprintf(err, errlen, "'%s' no está en directo", login);
         goto out;
     }
     if (status == 403) {
@@ -430,7 +569,7 @@ int twitch_get_variants(const char *channel, const char *oauth, m3u8_variant_t *
         goto out;
     }
     if (status != 200) {
-        snprintf(err, errlen, "usher respondio HTTP %ld", status);
+        snprintf(err, errlen, "usher respondió HTTP %ld", status);
         goto out;
     }
 

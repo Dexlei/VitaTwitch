@@ -31,8 +31,8 @@ int auth_parse_device(const char *json, auth_device_t *d, char *err, size_t errl
             d->interval = 5;
         ret = 0;
     } else {
-        snprintf(err, errlen, "Twitch rechazo el inicio de sesion: %s",
-                 json_str(r, "message", "respuesta no valida"));
+        snprintf(err, errlen, "Twitch rechazó el inicio de sesión: %s",
+                 json_str(r, "message", "respuesta no válida"));
     }
     json_free(r);
     return ret;
@@ -55,11 +55,11 @@ int auth_parse_token(const char *json, auth_t *a, char *err, size_t errlen)
         else if (!strcmp(msg, "slow_down"))
             ret = AUTH_SLOW_DOWN;
         else if (!strcmp(msg, "expired_token"))
-            snprintf(err, errlen, "El codigo ha caducado. Vuelve a intentarlo.");
+            snprintf(err, errlen, "El código ha caducado. Vuelve a intentarlo.");
         else if (!strcmp(msg, "access_denied"))
             snprintf(err, errlen, "Has rechazado el acceso en Twitch.");
         else
-            snprintf(err, errlen, "Error de Twitch: %s", msg[0] ? msg : "respuesta no valida");
+            snprintf(err, errlen, "Error de Twitch: %s", msg[0] ? msg : "respuesta no válida");
     }
     json_free(r);
     return ret;
@@ -251,9 +251,9 @@ int auth_ensure_valid(auth_t *a, char *err, size_t errlen, volatile int *abort_f
     if (r == 0)
         fetch_profile(a, abort_flag);
     else if (r == -1)
-        snprintf(err, errlen, "La sesion ha caducado. Vuelve a iniciar sesion.");
+        snprintf(err, errlen, "La sesión ha caducado. Vuelve a iniciar sesión.");
     else
-        snprintf(err, errlen, "No se pudo comprobar la sesion (sin conexion?)");
+        snprintf(err, errlen, "No se pudo comprobar la sesión (¿sin conexión?)");
     return r;
 }
 #endif

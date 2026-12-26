@@ -19,6 +19,7 @@
 #include "log.h"
 #include "pktqueue.h"
 #include "ts_demux.h"
+#include "ui.h"
 
 #include <malloc.h>
 #include <stdio.h>
@@ -33,18 +34,10 @@
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/videodec.h>
 
-#define SCREEN_W 960
 #define CHAT_PANEL_W 320
-#define SCREEN_H 544
 #define ALIGN16(x) (((x) + 15) & ~15)
 #define AUDIO_GRAIN 1024
 #define PTS_PER_MS 90
-
-#define COLOR_WHITE  RGBA8(255, 255, 255, 255)
-#define COLOR_PURPLE RGBA8(145, 70, 255, 255)
-#define COLOR_GREY   RGBA8(180, 180, 190, 255)
-#define COLOR_OSD_BG RGBA8(0, 0, 0, 170)
-#define COLOR_LIVE   RGBA8(235, 4, 0, 255)
 
 /* ------------------------------------------------------------------ clock */
 
@@ -627,7 +620,7 @@ static int vpipe_start(vpipe_t *vp, vdec_t *v, const player_params_t *pp, char *
         vp->nslot++;
     }
     if (vp->nslot < DEC_PICS + 1) {
-        snprintf(err, (size_t)errlen, "Sin memoria para las texturas de video");
+        snprintf(err, (size_t)errlen, "Sin memoria para las texturas de vídeo");
         LOGE("video: solo %d texturas de %dx%d", vp->nslot, v->w, v->h);
         vpipe_free(vp);
         return -1;
@@ -638,7 +631,7 @@ static int vpipe_start(vpipe_t *vp, vdec_t *v, const player_params_t *pp, char *
     vp->thread = sceKernelCreateThread("vt_vdec", vdec_thread, 0x10000100 - 10, 64 * 1024, 0,
                                        SCE_KERNEL_CPU_MASK_USER_1, NULL);
     if (vp->thread < 0 || sceKernelStartThread(vp->thread, 0, NULL) < 0) {
-        snprintf(err, (size_t)errlen, "No se pudo crear el hilo de video");
+        snprintf(err, (size_t)errlen, "No se pudo crear el hilo de vídeo");
         LOGE("video: %s (0x%08X)", err, (unsigned)vp->thread);
         vp->running = 0;
         vpipe_free(vp);
@@ -657,12 +650,113 @@ static void vpipe_stop(vpipe_t *vp)
 
 /* ---------------------------------------------------------------- drawing */
 
+#define OSD_US 5000000ULL
+
+enum { PZ_NONE, PZ_BACK, PZ_CHAT, PZ_PANEL };
+
 typedef struct {
     const player_params_t *pp;
     int osd;
+    uint64_t osd_until;   /* 0 = fija hasta que se quite */
+    int redraw;           /* algo cambio: dibujar aunque no haya imagen nueva */
+    ui_input_t in;
     int dropped;
     const char *status;   /* centred message (buffering, ads...) or NULL */
 } view_t;
+
+static void view_open(view_t *vw)
+{
+    vw->osd = 1;
+    vw->osd_until = sceKernelGetProcessTimeWide() + OSD_US;
+    ui_zones_clear();
+    ui_input_poll(&vw->in); /* lo que ya estaba pulsado no cuenta */
+    vw->in.cancelled = 1;
+}
+
+static void toggle_chat(view_t *vw)
+{
+    const player_params_t *pp = vw->pp;
+    if (!pp->chat_on || !pp->login)
+        return;
+    *pp->chat_on = !*pp->chat_on;
+    if (*pp->chat_on && !chat_running())
+        chat_start(pp->login);
+    LOGI("chat %s", *pp->chat_on ? "visible" : "oculto");
+    vw->redraw = 1;
+}
+
+/* Botones y pantalla tactil. Devuelve 1 si hay que salir. */
+static int view_input(view_t *vw, uint64_t now)
+{
+    ui_input_poll(&vw->in);
+    int down = vw->in.touching, z = ui_zone_hit(&vw->in, NULL);
+    if ((vw->in.pressed & vw->pp->btn_back) || z == PZ_BACK)
+        return 1;
+    if (vw->in.pressed & SCE_CTRL_TRIANGLE) {
+        vw->osd = !vw->osd;
+        vw->osd_until = 0;
+        vw->redraw = 1;
+    }
+    if (vw->in.pressed & SCE_CTRL_SQUARE)
+        toggle_chat(vw);
+    if (z == PZ_CHAT) {
+        toggle_chat(vw);
+        vw->osd_until = now + OSD_US;
+    } else if (vw->in.tap && z != PZ_PANEL) { /* tocar el video muestra u oculta los controles */
+        vw->osd = !vw->osd;
+        vw->osd_until = now + OSD_US;
+        vw->redraw = 1;
+    }
+    if (vw->osd && vw->osd_until && now > vw->osd_until && !down) {
+        vw->osd = 0;
+        vw->osd_until = 0;
+        vw->redraw = 1;
+    }
+    return 0;
+}
+
+static void osd_button(const view_t *vw, int zone, int icon, int cx, int cy, unsigned color)
+{
+    ui_rrect(cx - 24, cy - 24, 48, 48, 24, ui_zone_down(&vw->in, zone, 0) ? color == C_PURPLE ? C_PURPLE_D : C_PANEL2 : color);
+    ui_icon(icon, cx, cy, 26, C_WHITE);
+    ui_zone(zone, 0, cx - 38, cy - 36, 76, 76);
+}
+
+static void draw_osd(const view_t *vw, int AW, int chat)
+{
+    const player_params_t *pp = vw->pp;
+    char line[160];
+    ui_gradient(0, 0, AW, 120, RGBA8(0, 0, 0, 215), RGBA8(0, 0, 0, 0));
+    osd_button(vw, PZ_BACK, IC_BACK, 42, 42, RGBA8(40, 40, 46, 220));
+    osd_button(vw, PZ_CHAT, IC_CHAT, AW - 42, 42, chat ? C_PURPLE : RGBA8(40, 40, 46, 220));
+
+    int x = 82, maxw = AW - 82 - 84;
+    vita2d_texture *av = pp->avatar ? img_get(pp->avatar) : NULL;
+    if (av) {
+        ui_rrect(x, 19, 46, 46, 23, C_PURPLE);
+        ui_avatar(av, x + 23, 42, 21);
+        x += 58;
+        maxw -= 58;
+    }
+    ui_text_fit(F_BOLD, 20, x, 39, maxw, C_WHITE, pp->channel);
+    if (pp->title && pp->title[0])
+        ui_text_fit(F_REG, 15, x, 60, maxw, C_GREY, pp->title);
+
+    ui_gradient(0, SCREEN_H - 90, AW, 90, RGBA8(0, 0, 0, 0), RGBA8(0, 0, 0, 200));
+    int y = SCREEN_H - 42;
+    ui_rrect(20, y, 100, 26, 12, C_RED);
+    ui_text_center(F_BOLD, 13, 70, y + 18, C_WHITE, "EN DIRECTO");
+    int qw = ui_text_w(F_BOLD, 13, pp->quality) + 22;
+    ui_rrect(128, y, qw, 26, 12, RGBA8(60, 60, 68, 230));
+    ui_text(F_BOLD, 13, 139, y + 18, C_WHITE, pp->quality);
+    snprintf(line, sizeof(line), "Búfer %.1f s", pq_span(&g_pl.vq) / PTS_PER_MS / 1000.0);
+    for (char *p = line; *p; p++)
+        if (*p == '.' && p[2] == ' ') *p = ',';
+    ui_text(F_REG, 14, 128 + qw + 12, y + 18, C_GREY, line);
+    int w = 45 + ui_text_w(F_REG, 15, "Chat"); /* a la derecha: los botones fisicos */
+    ui_hint_icon(AW - 20 - w - 45 - ui_text_w(F_REG, 15, "Salir"), y + 18, pp->btn_back == SCE_CTRL_CIRCLE ? IC_CIRCLE : IC_CROSS, "Salir");
+    ui_hint_icon(AW - 4 - w, y + 18, IC_SQUARE, "Chat");
+}
 
 static void draw_view(const vslot_t *frame, view_t *vw)
 {
@@ -672,6 +766,7 @@ static void draw_view(const vslot_t *frame, view_t *vw)
     img_frame(); /* emote textures (must run before start_drawing) */
     if (chat)
         chat_view_update(CHAT_PANEL_W, SCREEN_H, vw->pp->font, vw->pp->channel);
+    ui_zones_clear();
     vita2d_start_drawing();
     vita2d_clear_screen();
 
@@ -686,43 +781,17 @@ static void draw_view(const vslot_t *frame, view_t *vw)
         vita2d_draw_texture_part_scale(frame->tex, (AW - dw) / 2, (SCREEN_H - dh) / 2,
                                        0, 0, vis_w, vis_h, s, s);
     }
-    if (chat)
+    if (chat) {
         chat_view_draw(AW, 0);
-
-    vita2d_pgf *f = vw->pp->font;
-    if (vw->osd) {
-        char line[160];
-        vita2d_draw_rectangle(0, 0, AW, 64, COLOR_OSD_BG);
-        vita2d_draw_rectangle(14, 12, 54, 20, COLOR_LIVE);
-        vita2d_pgf_draw_text(f, 19, 27, COLOR_WHITE, 0.7f, "DIRECTO");
-        vita2d_pgf_draw_text(f, 78, 29, COLOR_WHITE, 1.05f, vw->pp->channel);
-        int64_t buffered = pq_span(&g_pl.vq) / PTS_PER_MS;
-        snprintf(line, sizeof(line), "%s   buffer %.1f s   descartados %d",
-                 vw->pp->quality, buffered / 1000.0, vw->dropped);
-        int lw = vita2d_pgf_text_width(f, 0.8f, line);
-        vita2d_pgf_draw_text(f, AW - 14 - lw, 27, COLOR_GREY, 0.8f, line);
-        if (vw->pp->title && vw->pp->title[0]) {
-            /* single line, cut to the screen width */
-            char t[200];
-            snprintf(t, sizeof(t), "%s", vw->pp->title);
-            size_t n = strlen(t);
-            while (n > 0 && vita2d_pgf_text_width(f, 0.85f, t) > AW - 28) {
-                do { n--; } while (n > 0 && ((unsigned char)t[n] & 0xC0) == 0x80);
-                if (n + 4 <= sizeof(t))
-                    memcpy(t + n, "...", 4);
-            }
-            vita2d_pgf_draw_text(f, 14, 54, COLOR_GREY, 0.85f, t);
-        }
-        vita2d_draw_rectangle(0, SCREEN_H - 32, AW, 32, COLOR_OSD_BG);
-        vita2d_pgf_draw_text(f, 14, SCREEN_H - 10, COLOR_GREY, 0.8f,
-                             vw->pp->btn_back == SCE_CTRL_CIRCLE
-                                 ? "O: salir    Triangulo: info    Cuadrado: chat"
-                                 : "X: salir    Triangulo: info    Cuadrado: chat");
+        ui_zone(PZ_PANEL, 0, AW, 0, CHAT_PANEL_W, SCREEN_H);
     }
+    if (vw->osd)
+        draw_osd(vw, AW, chat);
     if (vw->status) {
-        int tw = vita2d_pgf_text_width(f, 1.2f, vw->status);
-        vita2d_draw_rectangle((AW - tw) / 2 - 20, SCREEN_H / 2 - 28, tw + 40, 44, COLOR_OSD_BG);
-        vita2d_pgf_draw_text(f, (AW - tw) / 2, SCREEN_H / 2 + 4, COLOR_WHITE, 1.2f, vw->status);
+        int tw = ui_text_w(F_BOLD, 18, vw->status) + 76;
+        ui_rrect((AW - tw) / 2, SCREEN_H / 2 - 26, tw, 52, 26, RGBA8(10, 10, 14, 215));
+        ui_spinner((AW - tw) / 2 + 32, SCREEN_H / 2, 10, C_LILAC);
+        ui_text(F_BOLD, 18, (AW - tw) / 2 + 54, SCREEN_H / 2 + 6, C_WHITE, vw->status);
     }
 
     vita2d_end_drawing();
@@ -744,7 +813,6 @@ int player_run(const player_params_t *pp, char *err, int errlen)
     memset(pl, 0, sizeof(*pl));
     memset(&view, 0, sizeof(view));
     view.pp = pp;
-    view.osd = 1;
     err[0] = 0;
     pthread_mutex_init(&pl->clock.lock, NULL);
 
@@ -785,14 +853,12 @@ int player_run(const player_params_t *pp, char *err, int errlen)
         chat_start(pp->login);
     img_set_deferred_free(1);
 
-    SceCtrlData pad, old;
-    memset(&old, 0, sizeof(old));
-    sceCtrlPeekBufferPositive(0, &old, 1);
+    view_open(&view);
 
     int cur = -1;                 /* slot on screen */
     int presented = 0, late_dropped = 0;
     uint64_t start_us = sceKernelGetProcessTimeWide();
-    uint64_t last_draw = 0, last_tick = 0, last_stats = start_us, osd_until = start_us + 5000000;
+    uint64_t last_draw = 0, last_tick = 0, last_stats = start_us;
     uint64_t last_present = 0, max_present_gap = 0;
     uint64_t draw_us = 0, draw_max = 0;
     unsigned draw_n = 0;
@@ -803,25 +869,11 @@ int player_run(const player_params_t *pp, char *err, int errlen)
     for (;;) {
         uint64_t now_us = sceKernelGetProcessTimeWide();
 
-        sceCtrlPeekBufferPositive(0, &pad, 1);
-        unsigned pressed = pad.buttons & ~old.buttons;
-        old = pad;
-        if (pressed & pp->btn_back)
+        if (view_input(&view, now_us))
             break;
-        if (pressed & SCE_CTRL_TRIANGLE) {
-            view.osd = !view.osd;
-            osd_until = 0;
-        }
-        if ((pressed & SCE_CTRL_SQUARE) && pp->chat_on && pp->login) {
-            *pp->chat_on = !*pp->chat_on;
-            if (*pp->chat_on && !chat_running())
-                chat_start(pp->login);
-            LOGI("chat %s", *pp->chat_on ? "visible" : "oculto");
+        if (view.redraw) {
+            view.redraw = 0;
             last_draw = 0; /* redraw now */
-        }
-        if (osd_until && now_us > osd_until) {
-            view.osd = 0;
-            osd_until = 0;
         }
         if (now_us - last_tick > 1000000) {
             sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT); /* keep the screen on */
@@ -874,7 +926,7 @@ int player_run(const player_params_t *pp, char *err, int errlen)
 
         /* status line */
         if (pl->hls.in_ad)
-            view.status = "Anuncio de Twitch: saltando...";
+            view.status = "Saltando un anuncio...";
         else if (cur < 0 || pl->audio_buffering)
             view.status = "Cargando...";
         else

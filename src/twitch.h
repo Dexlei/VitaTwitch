@@ -23,9 +23,17 @@ typedef struct {
     char game[96];
     char preview[192];   /* 320x180 JPEG thumbnail (empty if offline) */
     char avatar[192];    /* 70x70 profile picture */
+    char lang[8];        /* idioma del canal: "ES", "EN"... (vacio = desconocido) */
     int viewers;
     int live;
 } twitch_stream_t;
+
+typedef struct {
+    char name[96];       /* nombre interno, el que admite la consulta de directos */
+    char display[96];
+    char box[160];       /* caratula 144x192 */
+    int viewers;
+} twitch_game_t;
 
 /* Lowercases and strips anything not valid in a Twitch login. Returns length. */
 int twitch_sanitize_login(const char *in, char *out, size_t cap);
@@ -36,6 +44,16 @@ int twitch_json_escape(const char *s, char *out, size_t cap);
 /* Request bodies (exposed for the host tests). */
 int twitch_build_gql_body(const char *login, char *out, size_t cap);
 int twitch_build_list_body(twitch_list_t kind, const char *query, char *out, size_t cap);
+
+/* Directos filtrados. lang: codigo de Twitch ("ES") o vacio; game: nombre de la
+ * categoria o vacio; after: cursor de la pagina anterior o vacio. */
+int twitch_build_streams_body(const char *lang, const char *game, const char *after, char *out, size_t cap);
+int twitch_build_games_body(const char *after, char *out, size_t cap);
+/* Devuelven cuantos leyeron o -1. cursor queda vacio si no hay mas paginas. */
+int twitch_parse_streams(const char *json, twitch_stream_t *out, int max, char *cursor, size_t cursor_cap,
+                         char *err, size_t errlen);
+int twitch_parse_games(const char *json, twitch_game_t *out, int max, char *cursor, size_t cursor_cap,
+                       char *err, size_t errlen);
 
 /* Extracts value/signature from the PlaybackAccessToken response. 0 on success. */
 int twitch_parse_token(const char *json, char *token, size_t token_cap,
@@ -64,6 +82,12 @@ int twitch_gql(const char *body, const char *oauth, buf_t *resp,
 int twitch_fetch_list(twitch_list_t kind, const char *query, const char *oauth,
                       twitch_stream_t *out, int max, char *err, size_t errlen,
                       volatile int *abort_flag);
+
+/* Una pagina de directos / categorias (peticion de red). cursor: entrada y salida. */
+int twitch_fetch_streams(const char *lang, const char *game, char *cursor, size_t cursor_cap, const char *oauth,
+                         twitch_stream_t *out, int max, char *err, size_t errlen, volatile int *abort_flag);
+int twitch_fetch_games(char *cursor, size_t cursor_cap, twitch_game_t *out, int max,
+                       char *err, size_t errlen, volatile int *abort_flag);
 
 /* Full flow, like streamlink: access token -> usher master playlist -> variants.
  * Returns the number of variants (>0), or <0 with a message in err. */
